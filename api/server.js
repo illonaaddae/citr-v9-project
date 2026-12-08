@@ -27,6 +27,10 @@ const db = {
 
 server.addHook("onClose", () => database.close());
 
+const PIZZA_SIZES = new Set(
+  db.all("SELECT DISTINCT size FROM pizzas").map(({ size }) => size.toLowerCase())
+);
+
 server.register(fastifyStatic, {
   root: path.join(__dirname, "public"),
   prefix: "/public/",
@@ -173,48 +177,53 @@ server.post("/api/order", async function createOrder(req, res) {
     return;
   }
 
+  const mergedCart = {};
+  for (const item of cart) {
+    const id = item?.pizza?.id;
+    const size = typeof item?.size === "string" ? item.size.toLowerCase() : "";
+    if (typeof id !== "string" || !id || !PIZZA_SIZES.has(size)) {
+      res.status(400).send({ error: "Invalid order data" });
+      return;
+    }
+    const pizzaId = `${id}_${size}`;
+
+    if (!mergedCart[pizzaId]) {
+      mergedCart[pizzaId] = { pizzaId, quantity: 1 };
+    } else {
+      mergedCart[pizzaId].quantity += 1;
+    }
+  }
+
+  // DatabaseSync is shared by every request, so this block must stay fully
+  // synchronous (no await) to keep other requests out of the open transaction.
+  let orderId;
   try {
-    await db.run("BEGIN TRANSACTION");
+    db.run("BEGIN TRANSACTION");
 
-    const result = await db.run(
-      "INSERT INTO orders (date, time) VALUES (?, ?)",
-      [date, time]
-    );
-    const orderId = result.lastInsertRowid;
+    const result = db.run("INSERT INTO orders (date, time) VALUES (?, ?)", [
+      date,
+      time,
+    ]);
+    orderId = result.lastInsertRowid;
 
-    const mergedCart = cart.reduce((acc, item) => {
-      const id = item.pizza.id;
-      const size = item.size.toLowerCase();
-      if (!id || !size) {
-        throw new Error("Invalid item data");
-      }
-      const pizzaId = `${id}_${size}`;
-
-      if (!acc[pizzaId]) {
-        acc[pizzaId] = { pizzaId, quantity: 1 };
-      } else {
-        acc[pizzaId].quantity += 1;
-      }
-
-      return acc;
-    }, {});
-
-    for (const item of Object.values(mergedCart)) {
-      const { pizzaId, quantity } = item;
-      await db.run(
+    for (const { pizzaId, quantity } of Object.values(mergedCart)) {
+      db.run(
         "INSERT INTO order_details (order_id, pizza_id, quantity) VALUES (?, ?, ?)",
         [orderId, pizzaId, quantity]
       );
     }
 
-    await db.run("COMMIT");
-
-    res.send({ orderId });
+    db.run("COMMIT");
   } catch (error) {
     req.log.error(error);
-    await db.run("ROLLBACK");
+    try {
+      db.run("ROLLBACK");
+    } catch {}
     res.status(500).send({ error: "Failed to create order" });
+    return;
   }
+
+  res.send({ orderId });
 });
 
 server.get("/api/past-orders", async function getPastOrders(req, res) {
