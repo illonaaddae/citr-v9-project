@@ -289,19 +289,33 @@ server.get("/api/past-order/:order_id", async function getPastOrder(req, res) {
   }
 });
 
+const CONTACT_MAX_LENGTHS = { name: 200, email: 320, message: 5000 };
+
+function isBoundedString(value, maxLength) {
+  return typeof value === "string" && value.length <= maxLength;
+}
+
 server.post("/api/contact", async function contactForm(req, res) {
-  const { name, email, message } = req.body;
+  const { name, email, message } = req.body ?? {};
 
   if (!name || !email || !message) {
     res.status(400).send({ error: "All fields are required" });
     return;
   }
 
-  req.log.info(`Contact Form Submission:
-    Name: ${name}
-    Email: ${email}
-    Message: ${message}
-  `);
+  if (
+    !isBoundedString(name, CONTACT_MAX_LENGTHS.name) ||
+    !isBoundedString(email, CONTACT_MAX_LENGTHS.email) ||
+    !isBoundedString(message, CONTACT_MAX_LENGTHS.message)
+  ) {
+    res.status(400).send({ error: "Invalid contact form fields" });
+    return;
+  }
+
+  req.log.info(
+    { contact: { name, email, message } },
+    "contact form submission"
+  );
 
   res.send({ success: "Message received" });
 });
